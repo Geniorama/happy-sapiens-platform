@@ -99,13 +99,21 @@ function rowToPlan(row: PlanConfigRow): SubscriptionPlan {
   }
 }
 
+// Lee los planes de la base de datos sin fallbacks: propaga los errores y
+// devuelve [] si la tabla está vacía. Para consumidores que deben distinguir un
+// fallo de datos reales (p. ej. GET /api/public/subscription-plans).
+export async function getSubscriptionPlansFromDb(): Promise<SubscriptionPlan[]> {
+  const rows = await prisma.subscriptionPlanConfig.findMany({
+    orderBy: [{ sortOrder: 'asc' }, { slug: 'asc' }],
+  })
+  return rows.map(rowToPlan)
+}
+
 export async function getSubscriptionPlans(): Promise<SubscriptionPlan[]> {
   try {
-    const rows = await prisma.subscriptionPlanConfig.findMany({
-      orderBy: [{ sortOrder: 'asc' }, { slug: 'asc' }],
-    })
-    if (rows.length === 0) return Object.values(FALLBACK_PLANS)
-    return rows.map(rowToPlan)
+    const plans = await getSubscriptionPlansFromDb()
+    if (plans.length === 0) return Object.values(FALLBACK_PLANS)
+    return plans
   } catch (err) {
     console.error('getSubscriptionPlans: fallback to defaults', err)
     return Object.values(FALLBACK_PLANS)
