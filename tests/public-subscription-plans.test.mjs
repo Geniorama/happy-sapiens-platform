@@ -194,21 +194,64 @@ async function statusAfter61(headersFor) {
   return response.status
 }
 
-test('IP del cliente: headers falsificados no evaden el límite', async () => {
-  // Fuera de Netlify se ignora x-nf-client-connection-ip.
-  const spoofedNf = (i) => ({
-    'x-nf-client-connection-ip': `198.51.100.${i}`,
-    'x-real-ip': '203.0.113.1',
-  })
-  assert.equal(await statusAfter61(spoofedNf), 429)
-  // De X-Forwarded-For solo cuenta el último salto.
+// Valores que no son una única IP; undefined = header ausente.
+const INVALID_IPS = [undefined, '', 'no-es-ip', '203.0.113.1, 203.0.113.2', '203.0.113.1:443']
+const withHeader = (name, value) => (value === undefined ? {} : { [name]: value })
+
+test('IP del cliente: rotar X-Forwarded-For no evade el límite', async () => {
+  assert.equal(await statusAfter61((i) => ({ 'x-forwarded-for': `198.51.100.${i}` })), 429)
   assert.equal(
-    await statusAfter61((i) => ({ 'x-forwarded-for': `198.51.100.${i}, 203.0.113.1` })),
+    await statusAfter61((i) => ({ 'x-forwarded-for': `203.0.113.1, 198.51.100.${i}` })),
     429
   )
-  // En Netlify sí identifica al cliente.
-  process.env.SITE_ID = 'test'
-  assert.equal(await statusAfter61(spoofedNf), 200)
+})
+
+test('IP del cliente (EC2): solo cuenta X-Real-IP, sin alternativas', async () => {
+  for (const realIp of ['203.0.113.1', ...INVALID_IPS]) {
+    const status = await statusAfter61((i) => ({
+      ...withHeader('x-real-ip', realIp),
+      'x-forwarded-for': `198.51.100.${i}`,
+      'x-nf-client-connection-ip': `198.51.100.${i}`,
+    }))
+    assert.equal(status, 429, `x-real-ip: ${realIp}`)
+  }
+})
+
+test('IP del cliente (Netlify): solo cuenta x-nf-client-connection-ip, sin alternativas', async () => {
+  for (const envKey of ['NETLIFY', 'SITE_ID']) {
+    process.env[envKey] = 'true'
+    for (const nfIp of ['203.0.113.1', ...INVALID_IPS]) {
+      const status = await statusAfter61((i) => ({
+        ...withHeader('x-nf-client-connection-ip', nfIp),
+        'x-real-ip': `198.51.100.${i}`,
+        'x-forwarded-for': `198.51.100.${i}`,
+      }))
+      assert.equal(status, 429, `${envKey}, x-nf-client-connection-ip: ${nfIp}`)
+    }
+    delete process.env[envKey]
+  }
+})
+
+test('IP del cliente: los valores inválidos o ausentes comparten un mismo límite', async () => {
+  const status = await statusAfter61((i) =>
+    withHeader('x-real-ip', i % 2 ? undefined : `198.51.100.${i}, 203.0.113.1`)
+  )
+  assert.equal(status, 429)
+})
+
+test('IP del cliente: cada IP legítima tiene su propio límite', async () => {
+  for (const [env, header] of [
+    [{}, 'x-real-ip'],
+    [{ NETLIFY: 'true' }, 'x-nf-client-connection-ip'],
+  ]) {
+    Object.assign(process.env, env)
+    const { GET } = await loadRoute()
+    const get = (ip) => GET(new Request('http://localhost/', { headers: { [header]: ip } }))
+    for (let i = 0; i < 60; i++) await get('203.0.113.1')
+    assert.equal((await get('203.0.113.1')).status, 429)
+    assert.equal((await get('203.0.113.2')).status, 200)
+    assert.equal((await get('2001:db8::1')).status, 200)
+  }
 })
 
 test('rate limit: la memoria está acotada a 5000 IPs', async () => {

@@ -73,23 +73,18 @@ function toPublicPlan(plan: SubscriptionPlan, baseUrl: string): PublicSubscripti
   }
 }
 
-// Cada header solo es fiable detrás del proxy que lo escribe. En EC2, nginx
-// reenvía tal cual un x-nf-client-connection-ip inventado por el cliente, así
-// que ese header solo se acepta cuando el proceso corre en Netlify.
+// Se lee un único header, el que escribe el proxy de cada entorno:
+// - Netlify: x-nf-client-connection-ip.
+// - EC2: x-real-ip. nginx DEBE sobrescribirlo con
+//   `proxy_set_header X-Real-IP $remote_addr;`; si no, el cliente podría
+//   inventarlo y evadir el límite.
+// Si falta o no es una única IP válida, no se prueba con otro header (y nunca con
+// X-Forwarded-For), porque ese valor podría controlarlo el cliente: todas esas
+// peticiones comparten el límite de la clave 'unknown'.
 function getClientIp(headers: Headers): string {
   const onNetlify = Boolean(process.env.NETLIFY || process.env.SITE_ID)
-  const candidates = [
-    onNetlify ? headers.get('x-nf-client-connection-ip') : null,
-    headers.get('x-real-ip'),
-    // El último valor es el que añade nuestro proxy; los anteriores los
-    // controla el cliente.
-    headers.get('x-forwarded-for')?.split(',').at(-1),
-  ]
-  for (const value of candidates) {
-    const ip = value?.trim()
-    if (ip && isIP(ip)) return ip
-  }
-  return 'unknown'
+  const ip = headers.get(onNetlify ? 'x-nf-client-connection-ip' : 'x-real-ip')
+  return ip && isIP(ip) ? ip : 'unknown'
 }
 
 // Ventana fija en memoria, por proceso. Devuelve los segundos de espera si se
