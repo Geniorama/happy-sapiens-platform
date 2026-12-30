@@ -1,0 +1,44 @@
+name: pr-checks
+
+# Solo verificación: sin secretos, sin build y sin despliegue.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # ESLint necesita el merge-base con la rama destino
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # los tests requieren >= 22.18 (type stripping)
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      # next-env.d.ts y los tipos de rutas no están versionados.
+      - name: Typecheck
+        run: |
+          npx next typegen
+          npx tsc --noEmit
+
+      # El lint de todo el repo tiene errores previos: solo se revisa lo que toca el PR.
+      - name: ESLint (archivos del PR)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only -z --diff-filter=ACMR "$BASE_SHA...HEAD" -- \
+            '*.ts' '*.tsx' '*.mts' '*.js' '*.jsx' '*.mjs' '*.cjs' |
+            xargs -0 -r npx eslint --no-warn-ignored --
