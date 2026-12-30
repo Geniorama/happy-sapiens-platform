@@ -1,6 +1,6 @@
-import { getSubscriptionPlansFromDb } from '@/lib/mercadopago'
 import {
   createSubscriptionPlansGetHandler,
+  loadPublicPlanRows,
   subscriptionPlansMethodNotAllowed,
   subscriptionPlansOptions,
 } from '@/lib/public-subscription-plans'
@@ -10,7 +10,7 @@ import {
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export const GET = createSubscriptionPlansGetHandler(getSubscriptionPlansFromDb)
+export const GET = createSubscriptionPlansGetHandler(loadPublicPlanRows)
 export const OPTIONS = subscriptionPlansOptions
 
 export const POST = subscriptionPlansMethodNotAllowed

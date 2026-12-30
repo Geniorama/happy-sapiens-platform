@@ -1,5 +1,6 @@
 import { isIP } from 'node:net'
-import type { SubscriptionPlan } from '@/lib/mercadopago'
+import { prisma } from '@/lib/db'
+import { SUBSCRIPTION_BENEFITS } from '@/lib/subscription-benefits'
 
 // Lógica de GET /api/public/subscription-plans (HS-20). La consume el agente de
 // n8n, que necesita distinguir un fallo de una respuesta válida: aquí nunca se
@@ -10,6 +11,14 @@ const RATE_LIMIT_MAX = 60
 const RATE_LIMIT_WINDOW_MS = 60_000
 const RATE_LIMIT_MAX_IPS = 5_000
 const DEFAULT_BASE_URL = 'https://comunidad.happysapiens.co'
+
+type PublicPlanRow = {
+  slug: string
+  title: string
+  price: { toNumber(): number }
+  currency: string
+  isActive: boolean
+}
 
 export type PublicSubscriptionPlan = {
   id: string
@@ -27,6 +36,22 @@ const CORS_HEADERS = {
   'Access-Control-Expose-Headers': 'Retry-After',
 }
 
+// Consulta propia, separada de getSubscriptionPlans (/subscribe): lee solo las
+// columnas públicas y propaga los errores en vez de usar planes de fallback.
+export async function loadPublicPlanRows(): Promise<PublicPlanRow[]> {
+  return prisma.subscriptionPlanConfig.findMany({
+    select: { slug: true, title: true, price: true, currency: true, isActive: true },
+    orderBy: [{ sortOrder: 'asc' }, { slug: 'asc' }],
+  })
+}
+
+// Identifica el commit desplegado en un preview. Sin HS_PREVIEW_COMMIT (o si no
+// es un SHA) no se envía el header.
+function getDeployHeaders(): Record<string, string> {
+  const commit = process.env.HS_PREVIEW_COMMIT
+  return commit && /^[0-9a-f]{7,40}$/i.test(commit) ? { 'X-Deploy-Commit': commit } : {}
+}
+
 function errorResponse(
   status: number,
   error: string,
@@ -35,7 +60,15 @@ function errorResponse(
 ): Response {
   return Response.json(
     { error, message },
-    { status, headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store', ...headers } }
+    {
+      status,
+      headers: {
+        ...CORS_HEADERS,
+        ...getDeployHeaders(),
+        'Cache-Control': 'no-store',
+        ...headers,
+      },
+    }
   )
 }
 
@@ -55,21 +88,17 @@ function getPublicBaseUrl(): string {
   return DEFAULT_BASE_URL
 }
 
-// Lista blanca explícita: no usar spread del plan, que trae ids de Shopify.
-function toPublicPlan(plan: SubscriptionPlan, baseUrl: string): PublicSubscriptionPlan {
+function toPublicPlan(row: PublicPlanRow, baseUrl: string): PublicSubscriptionPlan {
   return {
-    id: plan.id,
-    slug: plan.id,
-    nombre: plan.title,
-    // No existe un campo de productos en la BD. Son los mismos dos beneficios
-    // que /subscribe muestra para todos los planes (subscription-form.tsx).
-    productos_incluidos: [
-      `${plan.title} (producto entregado mensualmente)`,
-      'Acceso completo a la plataforma Happy Sapiens',
-    ],
-    precio_mensual: plan.price,
-    moneda: plan.currency,
-    url_suscripcion: `${baseUrl}/subscribe?product=${encodeURIComponent(plan.id)}`,
+    id: row.slug,
+    slug: row.slug,
+    nombre: row.title,
+    // No existe un campo de productos en la BD: son los beneficios que
+    // /subscribe muestra para todos los planes.
+    productos_incluidos: [...SUBSCRIPTION_BENEFITS],
+    precio_mensual: row.price.toNumber(),
+    moneda: row.currency,
+    url_suscripcion: `${baseUrl}/subscribe?product=${encodeURIComponent(row.slug)}`,
   }
 }
 
@@ -116,16 +145,16 @@ function createRateLimiter() {
 // Caché propia en lugar de unstable_cache: esta última sirve el dato vencido
 // mientras la revalidación falle, y ocultaría una caída de la BD sin límite de
 // tiempo. Aquí el dato vence de verdad a los 300 s y los fallos no se guardan.
-function createPlansCache(loadPlans: () => Promise<SubscriptionPlan[]>) {
+function createPlansCache(loadRows: () => Promise<PublicPlanRow[]>) {
   let cached: { plans: PublicSubscriptionPlan[]; expiresAt: number } | null = null
   let pending: Promise<{ plans: PublicSubscriptionPlan[]; expiresAt: number }> | null = null
 
   async function load() {
-    const active = (await loadPlans()).filter((plan) => plan.isActive)
+    const active = (await loadRows()).filter((row) => row.isActive)
     if (active.length === 0) throw new Error('No hay planes de suscripción activos')
     const baseUrl = getPublicBaseUrl()
     cached = {
-      plans: active.map((plan) => toPublicPlan(plan, baseUrl)),
+      plans: active.map((row) => toPublicPlan(row, baseUrl)),
       expiresAt: Date.now() + CACHE_TTL_MS,
     }
     return cached
@@ -141,11 +170,9 @@ function createPlansCache(loadPlans: () => Promise<SubscriptionPlan[]>) {
   }
 }
 
-export function createSubscriptionPlansGetHandler(
-  loadPlans: () => Promise<SubscriptionPlan[]>
-) {
+export function createSubscriptionPlansGetHandler(loadRows: () => Promise<PublicPlanRow[]>) {
   const checkRateLimit = createRateLimiter()
-  const getPlans = createPlansCache(loadPlans)
+  const getPlans = createPlansCache(loadRows)
 
   return async function GET(request: Request): Promise<Response> {
     const retryAfter = checkRateLimit(getClientIp(request.headers))
@@ -168,6 +195,7 @@ export function createSubscriptionPlansGetHandler(
         {
           headers: {
             ...CORS_HEADERS,
+            ...getDeployHeaders(),
             'Cache-Control': `public, max-age=${maxAge}, s-maxage=${maxAge}`,
           },
         }

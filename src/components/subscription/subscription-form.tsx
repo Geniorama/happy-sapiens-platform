@@ -8,6 +8,7 @@ import { COLOMBIA_DEPARTMENTS, COLOMBIA_LOCATIONS } from "@/lib/colombia-locatio
 import { PhoneInput } from "@/components/ui/phone-input"
 import { isValidPhoneNumber } from "react-phone-number-input"
 import { trackBeginCheckout } from "@/lib/analytics"
+import { SUBSCRIPTION_BENEFITS } from "@/lib/subscription-benefits"
 
 const DOCUMENT_TYPES = [
   { value: "CC", label: "Cédula de Ciudadanía" },
@@ -213,18 +214,12 @@ export function SubscriptionForm({ plans }: { plans: SubscriptionPlan[] }) {
         </div>
         <p className="text-zinc-500 text-sm mb-4">Cobro mensual automático</p>
         <div className="space-y-2 text-sm text-zinc-600 text-left max-w-xs mx-auto">
-          <div className="flex items-center gap-2">
-            <Check className="w-4 h-4 text-primary flex-shrink-0" strokeWidth={2} />
-            <span>Producto entregado mensualmente</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Check className="w-4 h-4 text-primary flex-shrink-0" strokeWidth={2} />
-            <span>Acceso completo a la plataforma Happy Sapiens</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Check className="w-4 h-4 text-primary flex-shrink-0" strokeWidth={2} />
-            <span>Cancela cuando quieras</span>
-          </div>
+          {SUBSCRIPTION_BENEFITS.map((benefit) => (
+            <div key={benefit} className="flex items-center gap-2">
+              <Check className="w-4 h-4 text-primary flex-shrink-0" strokeWidth={2} />
+              <span>{benefit}</span>
+            </div>
+          ))}
         </div>
       </div>
 

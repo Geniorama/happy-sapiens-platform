@@ -1,6 +1,7 @@
 // Prueba la ruta real con un Prisma falso (src/lib/db.ts reutiliza
 // globalThis.prisma si existe). Requiere Node >= 22.18 (type stripping).
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { afterEach, beforeEach, mock, test } from 'node:test'
 
@@ -22,7 +23,14 @@ globalThis.prisma = { subscriptionPlanConfig: { findMany } }
 
 const { getActiveSubscriptionPlans } = await import('@/lib/mercadopago')
 
-const ENV_KEYS = ['NEXTAUTH_URL', 'AUTH_URL', 'NEXT_PUBLIC_APP_URL', 'NETLIFY', 'SITE_ID']
+const ENV_KEYS = [
+  'NEXTAUTH_URL',
+  'AUTH_URL',
+  'NEXT_PUBLIC_APP_URL',
+  'NETLIFY',
+  'SITE_ID',
+  'HS_PREVIEW_COMMIT',
+]
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]))
 
 const row = (slug, overrides = {}) => ({
@@ -90,8 +98,9 @@ test('200: solo los campos permitidos, sin ids de Shopify', async () => {
         slug: 'happy-blend',
         nombre: 'Plan happy-blend',
         productos_incluidos: [
-          'Plan happy-blend (producto entregado mensualmente)',
+          'Producto entregado mensualmente',
           'Acceso completo a la plataforma Happy Sapiens',
+          'Cancela cuando quieras',
         ],
         precio_mensual: 159800,
         moneda: 'COP',
@@ -99,6 +108,55 @@ test('200: solo los campos permitidos, sin ids de Shopify', async () => {
       },
     ],
   })
+})
+
+test('Prisma lee solo las columnas públicas, con el orden de siempre', async () => {
+  const { GET } = await loadRoute()
+  await GET(request())
+  assert.deepEqual(findMany.mock.calls.map((call) => call.arguments), [
+    [
+      {
+        select: { slug: true, title: true, price: true, currency: true, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { slug: 'asc' }],
+      },
+    ],
+  ])
+})
+
+test('/subscribe muestra los beneficios del módulo compartido, sin copias propias', async () => {
+  const { SUBSCRIPTION_BENEFITS } = await import('@/lib/subscription-benefits')
+  const form = await readFile(
+    new URL('components/subscription/subscription-form.tsx', SRC),
+    'utf8'
+  )
+  assert.match(form, /SUBSCRIPTION_BENEFITS\.map\(/)
+  for (const benefit of SUBSCRIPTION_BENEFITS) assert.ok(!form.includes(benefit), benefit)
+})
+
+test('X-Deploy-Commit: solo con HS_PREVIEW_COMMIT válido y sin cambiar el JSON', async () => {
+  const sha = '38b0759aa11bb22cc33dd44ee55ff66778899001'
+  const { GET } = await loadRoute()
+  const base = await GET(request())
+  assert.equal(base.headers.has('x-deploy-commit'), false)
+  const body = await base.json()
+
+  process.env.HS_PREVIEW_COMMIT = sha
+  const preview = await GET(request())
+  assert.equal(preview.headers.get('x-deploy-commit'), sha)
+  assert.deepEqual(await preview.json(), body)
+
+  // También en los errores, para saber qué commit está fallando.
+  findMany.mock.mockImplementation(async () => [])
+  const failed = await (await loadRoute()).GET(request())
+  assert.equal(failed.headers.get('x-deploy-commit'), sha)
+  await assertUnavailable(failed)
+
+  for (const invalid of ['', 'no-es-sha', `${sha}\nX-Otro: 1`]) {
+    process.env.HS_PREVIEW_COMMIT = invalid
+    const response = await GET(request())
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.has('x-deploy-commit'), false)
+  }
 })
 
 test('solo devuelve planes activos y conserva el orden', async () => {
@@ -284,6 +342,27 @@ test('métodos de escritura: 405 JSON', async () => {
     assert.equal((await response.json()).error, 'method_not_allowed')
   }
   assert.equal(findMany.mock.callCount(), 0)
+})
+
+test('/subscribe sigue leyendo descripción, impuestos e ids de Shopify', async () => {
+  const plans = await getActiveSubscriptionPlans()
+  assert.deepEqual(plans, [
+    {
+      id: 'happy-blend',
+      title: 'Plan happy-blend',
+      description: 'Descripción happy-blend',
+      price: 159800,
+      currency: 'COP',
+      taxExempt: true,
+      isActive: true,
+      shopifyVariantId: 'SHOPIFY-SECRET-1',
+      shopifyFirstOrderVariantId: 'SHOPIFY-SECRET-2',
+    },
+  ])
+  // Sin `select`: Prisma devuelve todas las columnas.
+  assert.deepEqual(findMany.mock.calls[0].arguments, [
+    { orderBy: [{ sortOrder: 'asc' }, { slug: 'asc' }] },
+  ])
 })
 
 test('/subscribe conserva sus fallbacks ante fallo de BD o tabla vacía', async () => {

@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
 
   env: {
     NEXT_PUBLIC_APP_VERSION: appVersion,
+    // Solo previews: el commit queda fijado en el build. Si no está definida, Next la omite.
+    HS_PREVIEW_COMMIT: process.env.HS_PREVIEW_COMMIT,
   },
   
   // Especificar el directorio raíz del proyecto para evitar warnings de múltiples lockfiles
